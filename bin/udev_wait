@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Emulate waiting for DM devices
 
 verbose=true
@@ -12,7 +12,7 @@ _logger() {
 	fi
 }
 
-if [ "$1" == '--remove' ]; then
+if [ "$1" = '--remove' ]; then
 	dev="$2"
 	count=0
 	while [ -b "$dev" ]; do

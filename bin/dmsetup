@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 
 # Stub for dmsetup on systems without udev
 # Capture create, resume and remove commands, also needs working udev_wait

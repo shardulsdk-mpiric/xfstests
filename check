@@ -431,7 +431,9 @@ if $have_test_arg; then
 						>>$tmp.arglist
 				else
 					# oops
-					echo "$t - unknown test, ignored"
+					#echo "$t - unknown test, ignored"
+					# Mask can match .out files
+					:
 				fi
 			done
 			;;

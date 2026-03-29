@@ -3745,6 +3745,19 @@ _check_dev_fs()
     f2fs)
         _check_f2fs_filesystem $device
         ;;
+    apfs)
+        # apfsck from apfsprogs, if available
+        if [ -n "$FSCK_APFS_PROG" ]; then
+            $FSCK_APFS_PROG $device >$tmp.fsck 2>&1
+            if [ $? -ne 0 ]; then
+                _log_err "_check_dev_fs: apfs on $device is inconsistent"
+                echo "*** apfsck output ***"    >>$seqres.full
+                cat $tmp.fsck                   >>$seqres.full
+                echo "*** end apfsck output"    >>$seqres.full
+            fi
+            rm -f $tmp.fsck
+        fi
+        ;;
     *)
 	_check_generic_filesystem $device
 	;;

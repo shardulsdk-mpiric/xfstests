@@ -305,6 +305,8 @@ export MKFS_EXT4_PROG=$(type -P mkfs.ext4)
 export MKFS_UDF_PROG=$(type -P mkudffs)
 export MKFS_BTRFS_PROG=$(set_mkfs_prog_path_with_opts btrfs)
 export MKFS_F2FS_PROG=$(set_mkfs_prog_path_with_opts f2fs)
+export MKFS_APFS_PROG=$(type -P mkapfs)
+export FSCK_APFS_PROG=$(type -P apfsck)
 export DUMP_F2FS_PROG=$(type -P dump.f2fs)
 export F2FS_IO_PROG=$(type -P f2fs_io)
 export F2FS_INJECT_PROG=$(type -P inject.f2fs)
@@ -539,6 +541,9 @@ _source_specific_fs()
 		[ "$UBIUPDATEVOL_PROG" = "" ] && _fatal "ubiupdatevol not found"
 		. ./common/ubifs
 		;;
+        apfs)
+                [ "$MKFS_APFS_PROG" = "" ] && _fatal "mkapfs not found"
+                ;;
 	esac
 }
 

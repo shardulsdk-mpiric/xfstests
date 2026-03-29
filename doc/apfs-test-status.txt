@@ -1,0 +1,123 @@
+			    ======================
+			    APFS TEST STATUS LOG
+			    ======================
+
+This file tracks xfstests results against the APFS kernel driver.
+Results are recorded per run with environment details, so that
+regressions and progress can be tracked over time.
+
+
+Run 1: Initial batch (2026-03-29)
+==================================
+
+Environment:
+  Kernel:   7.0.0-rc5-00408-gaea82be896a3 #2 SMP PREEMPT_DYNAMIC
+  Platform: x86_64 QEMU (i440FX + PIIX), KASAN enabled
+  Module:   apfs.ko (out-of-tree, apfs_dev_initial branch)
+  Tools:    mkapfs/apfsck from apfsprogs
+  Devices:  512M sparse loop images
+  Config:   MOUNT_OPTIONS="-o readwrite", MKFS_OPTIONS="-L xfstest"
+  SELinux:  permissive
+
+Tests run:
+  generic/001 generic/002 generic/003 generic/005 generic/006
+  generic/007 generic/008 generic/009 generic/010 generic/011
+
+Results:
+  Ran:      10
+  Passed:   6  (generic/001 generic/002 generic/003 generic/006
+                generic/007 generic/011)
+  Failed:   1  (generic/005)
+  Not run:  3  (generic/008 generic/009 generic/010)
+
+Details:
+
+  generic/001  PASS  19s  Basic file I/O (create, write, read, remove)
+  generic/002  PASS   4s  Directory operations
+  generic/003  PASS  14s  Hardlink and permission tests
+  generic/005  FAIL       Symlink stress test
+    Root cause: TEST_DIR remounted read-only between tests.  The APFS
+    driver defaults to read-only unless "readwrite" mount option is
+    explicitly passed.  When xfstests remounts TEST_DEV internally it
+    does not always pass MOUNT_OPTIONS, causing the remount to lose the
+    readwrite flag.  The symlink creation then fails with EROFS.
+    The ELOOP test also fails because the symlinks were never created.
+    Status: understood, not a data-corruption bug.  Needs either a
+    driver change (default to rw like other filesystems) or xfstests
+    config adjustment.
+  generic/006  PASS  11s  Permission and ownership operations
+  generic/007  PASS  22s  Concurrent I/O stress
+  generic/008  SKIP       Requires fallocate FALLOC_FL_ZERO_RANGE
+                          (not supported by APFS)
+  generic/009  SKIP       Requires fallocate FALLOC_FL_ZERO_RANGE
+                          (not supported by APFS)
+  generic/010  SKIP       src/dbtest binary not built (build env issue,
+                          not APFS-specific)
+  generic/011  PASS  19s  Write and read-back verification
+
+Kernel log notes:
+  - No KASAN reports
+  - No oopses or panics
+  - No warnings beyond the expected "experimental write" messages
+
+
+Run 2: Single test confirmation (2026-03-29)
+=============================================
+
+Environment: same as Run 1
+
+Tests run:
+  generic/001
+
+Results:
+  Ran:     1
+  Passed:  1
+
+Notes:
+  First successful xfstests pass for APFS.  Confirmed the full
+  framework (mkfs, mount, test, fsck, unmount) cycle works end-to-end.
+
+
+Pre-xfstests smoke tests (2026-03-29)
+======================================
+
+These tests were performed manually before xfstests integration,
+on the same kernel and VM environment.
+
+1. Module load/unload:
+   - insmod apfs.ko succeeded, no errors
+
+2. Mount/unmount cycle:
+   - Read-only mount of mkapfs-formatted image: success
+   - Read-write mount with -o readwrite: success
+   - Clean unmount: success
+   - Re-mount read-only after write session: data persisted correctly
+
+3. Bug found and fixed: use-after-free (KASAN)
+   - Initial mount triggered KASAN slab-use-after-free in apfs_getattr()
+     and crash in apfs_show_options()
+   - Root cause: apfs_free_fc() freed ctx->sbi after successful mount,
+     but sb->s_fs_info still referenced it
+   - Fix: set ctx->sbi = NULL after successful superblock activation
+   - Commit: "apfs: fix use-after-free of sb_info after successful mount"
+
+4. Write path (readwrite mount on 256M image):
+   - mkdir (directories, nested subdirectories): success
+   - echo > file (file creation with content): success
+   - dd if=/dev/zero bs=1M count=32 (32MB large file): success
+   - ln (hard link creation): success
+   - ln -s (symbolic link creation): success
+   - touch (empty file creation): success
+   - Bulk file creation (500 files in one directory): success
+   - sync + unmount: clean commit
+
+5. Read path (read-only remount of written data):
+   - ls -laR: full directory tree correct
+   - cat file1.txt: content "hello" read back correctly
+   - stat file1.txt: inode 19, size 6, links 2, birth time present
+   - readlink symlink_to_file1: resolved to "file1.txt"
+   - ls manyfiles/ | wc -l: 500 files present
+   - md5sum bigfile.bin: 58f06dd588d8ffb3beb46ada6309436b (correct
+     for 32MB of zeros)
+
+6. Kernel log: no warnings, no errors, no KASAN reports after UAF fix.

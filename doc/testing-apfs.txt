@@ -1,0 +1,136 @@
+				      ============
+				      TESTING APFS
+				      ============
+
+xfstests can be used with the Linux kernel APFS filesystem driver.
+APFS (Apple File System) is being developed for mainline kernel
+integration.  This document describes the environment setup, required
+tools, and how to run tests against the APFS driver.
+
+
+Prerequisites
+=============
+
+Kernel
+------
+
+Build a kernel (>= 7.0-rc1) with CONFIG_APFS_FS=m (or =y).  The APFS
+driver is currently on the apfs_dev_initial branch of the kernel tree.
+It is recommended to enable KASAN and lockdep for testing.
+
+apfsprogs
+---------
+
+The APFS user-space tools are required for formatting and checking APFS
+filesystems.  Clone and build from:
+
+    https://github.com/linux-apfs/apfsprogs
+
+This provides:
+
+  - mkapfs (mkfs.apfs) -- format an APFS container with one volume
+  - apfsck             -- check APFS container consistency
+
+Build and install:
+
+    cd apfsprogs/mkapfs && make && make install
+    cd ../apfsck && make && make install
+
+Both programs install to ~/bin by default.  Ensure ~/bin is in $PATH, or
+set MKFS_APFS_PROG and FSCK_APFS_PROG explicitly in local.config.
+
+
+Configuration
+=============
+
+APFS requires two block devices: one for the test device (TEST_DEV) and
+one for the scratch device (SCRATCH_DEV).  Loop devices backed by sparse
+files work well:
+
+    truncate -s 512M /root/apfs_test.img
+    truncate -s 512M /root/apfs_scratch.img
+    TEST_LOOP=$(losetup --find --show /root/apfs_test.img)
+    SCRATCH_LOOP=$(losetup --find --show /root/apfs_scratch.img)
+
+    mkapfs -L Test "$TEST_LOOP"
+    mkapfs -L Scratch "$SCRATCH_LOOP"
+
+    mkdir -p /mnt/test /mnt/scratch
+
+Then create local.config:
+
+    export FSTYP=apfs
+    export TEST_DEV=/dev/loop0
+    export TEST_DIR=/mnt/test
+    export SCRATCH_DEV=/dev/loop1
+    export SCRATCH_MNT=/mnt/scratch
+    export MOUNT_OPTIONS="-o readwrite"
+    export MKFS_OPTIONS="-L xfstest"
+
+Adjust the loop device paths to match your losetup output.
+
+The "readwrite" mount option is required because the APFS driver
+defaults to read-only mounts for safety (write support is experimental).
+
+
+SELinux
+-------
+
+If the test VM has SELinux enabled, set it to permissive mode before
+running tests:
+
+    setenforce 0
+
+The APFS driver supports xattrs (which SELinux uses for file labels),
+but full SELinux integration has not been validated yet.
+
+
+Running tests
+=============
+
+Load the APFS module if built as a module:
+
+    insmod apfs.ko
+    # or: modprobe apfs
+
+Run individual tests:
+
+    ./check generic/001
+
+Run test groups:
+
+    ./check -g quick
+    ./check -g auto
+
+Use the -apfs flag to explicitly select the filesystem type (normally
+auto-detected from TEST_DEV):
+
+    ./check -apfs generic/001
+
+
+Known Limitations
+=================
+
+The following features are not supported by APFS and will cause tests
+that require them to be skipped:
+
+  - fallocate / FALLOC_FL_ZERO_RANGE
+  - fiemap (not implemented)
+  - quota
+  - ACLs (POSIX ACL)
+  - O_TMPFILE
+  - swap files
+  - fs-verity
+  - fscrypt (APFS has its own encryption, not Linux fscrypt)
+
+Many generic tests will be skipped due to these missing features.
+Tests that exercise basic file I/O, directory operations, hard/soft
+links, permissions, and xattrs are expected to pass.
+
+
+Test Status Tracking
+====================
+
+Test results are tracked in doc/apfs-test-status.txt in this branch.
+This file records pass/fail/skip counts, known failures, and their
+analysis for each test run.

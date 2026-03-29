@@ -541,9 +541,9 @@ _source_specific_fs()
 		[ "$UBIUPDATEVOL_PROG" = "" ] && _fatal "ubiupdatevol not found"
 		. ./common/ubifs
 		;;
-        apfs)
-                [ "$MKFS_APFS_PROG" = "" ] && _fatal "mkapfs not found"
-                ;;
+	apfs)
+		[ "$MKFS_APFS_PROG" = "" ] && _fatal "mkapfs not found"
+		;;
 	esac
 }
 

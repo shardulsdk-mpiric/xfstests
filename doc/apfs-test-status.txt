@@ -121,3 +121,223 @@ on the same kernel and VM environment.
      for 32MB of zeros)
 
 6. Kernel log: no warnings, no errors, no KASAN reports after UAF fix.
+
+
+Run 3: Full -g auto suite (2026-03-29 / 2026-03-30)
+=====================================================
+
+Environment: same as Run 1
+Duration: ran overnight, aborted due to hung test (see below)
+
+Tests completed before hang:
+  generic/001 through generic/346 (partial)
+
+Selected results from completed tests:
+
+  PASS: generic/001 generic/002 generic/003 generic/006 generic/007
+        generic/011 generic/013 generic/014 generic/023 generic/024
+        generic/028 generic/029 generic/030 generic/069 generic/070
+        generic/071 generic/074 generic/075 generic/076 generic/077
+        generic/078 generic/079 generic/080 generic/084 generic/086
+        generic/087 generic/088 generic/089 generic/098 generic/100
+        generic/109 generic/117 generic/124 generic/129 generic/130
+        generic/131 generic/132 generic/133 generic/135 generic/169
+        generic/184 generic/215 generic/221 generic/228 generic/236
+        generic/239 generic/245 generic/246 generic/247 generic/248
+        generic/257 generic/260 generic/275 generic/285 generic/294
+        generic/306 generic/308 generic/309 generic/313 generic/338
+
+  FAIL (TEST_DIR read-only remount):
+        generic/005 generic/069 generic/084 generic/103 generic/117
+        generic/184 generic/193 generic/215 generic/228 generic/236
+        generic/245 generic/294 generic/307
+    Root cause: same as Run 1 — TEST_DIR loses "readwrite" flag on
+    internal remounts.  Not data-corruption bugs.
+
+  NOT RUN (common reasons):
+    - fallocate not supported: generic/008 generic/009 generic/012 ...
+    - ACLs not supported: generic/099 generic/105 generic/318 generic/319
+    - Reflink not supported: generic/326-332
+    - fsgqa user not defined: generic/014 generic/039 ...
+    - dm flakey not available: generic/321 generic/322 generic/325 ...
+
+  HUNG:  generic/346 (see bug report below)
+
+
+Bug: Deadlock in generic/346 — nx_big_sem contention
+=====================================================
+
+Severity: HIGH — causes unrecoverable system hang
+Test:     generic/346 (holetest — concurrent hole-punching writes)
+Status:   OPEN — not yet fixed
+
+Symptoms:
+  - generic/346 runs the "holetest" program which performs concurrent
+    writes with holes
+  - Test hangs indefinitely (ran for >8 hours overnight)
+  - "kill -9 $(pgrep holetest)" did NOT recover the system
+  - Required hard reboot of VM
+
+Kernel log:
+  INFO: task kworker/0:2:74693 <writer> blocked on an rw-semaphore
+        likely owned by task holetest:113944 <writer>
+
+  Call trace for blocked kworker:
+    rwsem_down_write_slowpath
+    down_write
+    apfs_trans_commit_work      [apfs]
+    process_one_work
+    worker_thread
+
+Root cause analysis:
+  The APFS driver uses a single global rw_semaphore (nx_big_sem) for
+  ALL container operations.  The periodic transaction commit worker
+  (apfs_trans_commit_work, running in a kernel workqueue) needs to
+  acquire this semaphore for writing to commit dirty buffers.  At the
+  same time, the userspace write path (holetest doing writes) also
+  holds the semaphore for writing.
+
+  When the write path holds nx_big_sem and triggers enough I/O to
+  require a transaction commit, but the commit worker is already
+  queued and waiting for the same semaphore, neither can make progress.
+
+  The out-of-tree module's author has acknowledged this limitation:
+    "For now, a single semaphore for every operation" (apfs.h)
+
+  This is a fundamental design issue, not a simple bug.  The fix
+  requires either:
+  1. Fine-grained locking (separate locks for different subsystems)
+  2. Ensuring the commit worker can run within the context of the
+     holder (nested/recursive acquisition or synchronous commit)
+  3. Timeout-based fallback in the commit worker
+
+  This same deadlock pattern may affect other write-heavy tests
+  beyond generic/346.
+
+Workaround:
+  Exclude generic/346 from test runs until fixed.  Create an exclude
+  file and pass to check:
+    echo "generic/346" > apfs-exclude
+    ./check -g auto -E apfs-exclude
+
+
+Run 4: Full -g auto with generic/346 excluded (2026-03-30)
+===========================================================
+
+Environment:
+  Kernel:   7.0.0-rc5-00408-gaea82be896a3 #2 (without deadlock fix)
+  Platform: x86_64 QEMU (i440FX + PIIX), KASAN enabled
+  Module:   apfs.ko (out-of-tree, apfs_dev_initial branch)
+  Tools:    mkapfs/apfsck from apfsprogs
+  Devices:  512M sparse loop images
+  Config:   MOUNT_OPTIONS="-o readwrite", MKFS_OPTIONS="-L xfstest"
+  SELinux:  permissive
+  Excluded: generic/346
+
+Results (partial — run aborted by kernel oops at generic/753):
+  Tests reached: generic/001 through generic/753
+  Passed:        71
+  Failed:        62
+  Not run:      ~600
+  Excluded:       1 (generic/346)
+
+  The run did NOT complete.  generic/753 (dm-flakey I/O error
+  injection) triggered a kernel oops in apfs_read_spaceman() which
+  killed the fsstress process and left the test framework unable to
+  continue.  Tests after generic/753 were not reached.  The counts
+  above reflect only tests up to that point.
+
+Passed tests (71):
+  generic/005 generic/014 generic/023 generic/024 generic/028
+  generic/029 generic/030 generic/067 generic/069 generic/072
+  generic/076 generic/079 generic/087 generic/088 generic/098
+  generic/109 generic/120 generic/132 generic/141 generic/169
+  generic/184 generic/192 generic/215 generic/221 generic/236
+  generic/245 generic/246 generic/249 generic/257 generic/258
+  generic/285 generic/308 generic/309 generic/310 generic/313
+  generic/338 generic/339 generic/344 generic/345 generic/354
+  generic/393 generic/401 generic/424 generic/428 generic/430
+  generic/431 generic/432 generic/433 generic/434 generic/437
+  generic/438 generic/448 generic/475 generic/476 generic/484
+  generic/490 generic/504 generic/524 generic/531 generic/555
+  generic/604 generic/634 generic/638 generic/642 generic/676
+  generic/696 generic/706 generic/707 generic/732 generic/736
+  generic/750
+
+Failure breakdown by category:
+
+  Read-only remount failures (20):
+    generic/035 generic/078 generic/121 generic/134 generic/182
+    generic/307 generic/409 generic/410 generic/411 generic/464
+    generic/471 generic/553 generic/565 generic/607 generic/612
+    generic/629 generic/632 generic/637 generic/639 generic/649
+    generic/712 generic/742
+    Root cause: TEST_DIR loses "readwrite" mount option on internal
+    remounts.  Not data-corruption bugs.
+
+  Fallocate not supported (4):
+    generic/031 generic/071 generic/365 generic/749
+    Root cause: APFS does not implement fallocate.
+
+  Other operation not supported (2):
+    generic/032 generic/610
+    Root cause: Missing filesystem features (e.g., fiemap).
+
+  Other failures requiring investigation (36):
+    generic/004 generic/033 generic/074 generic/075 generic/080
+    generic/084 generic/086 generic/089 generic/100 generic/112
+    generic/124 generic/127 generic/129 generic/131 generic/247
+    generic/248 generic/340 generic/360 generic/363 generic/394
+    generic/404 generic/423 generic/441 generic/443 generic/469
+    generic/478 generic/485 generic/539 generic/563 generic/589
+    generic/616 generic/650 generic/740 generic/743 generic/753
+
+Kernel issues found during this run:
+
+  1. Lockdep WARNING: circular locking dependency (non-fatal)
+     Chain: nx_big_sem -> ... -> mmap_lock
+     Triggered by fsstress during generic/344 (which still passed).
+     Path: apfs_file_mmap -> touch_atime -> apfs_update_time ->
+           apfs_transaction_start -> down_write(nx_big_sem)
+     The atime update during mmap triggers a transaction while
+     mmap_lock is held, creating a lock ordering issue.
+     Severity: MEDIUM — potential deadlock under specific conditions.
+
+  2. WARNING: VFS: Busy inodes after unmount (non-fatal)
+     Triggered during generic/294 and one other test.
+     The APFS put_super/kill_sb path does not properly evict all
+     inodes before shutdown in some cases.
+     Severity: MEDIUM — inode leak on unmount.
+
+  3. Oops: null pointer dereference in apfs_read_spaceman (fatal)
+     Triggered by generic/753 (dm-flakey I/O error injection).
+     When apfs_allocate_spaceman() fails, it returns an error pointer
+     but the fail label dereferences it unconditionally.
+     Fix: guard with NULL check before spaceman->sm_raw = NULL.
+     Severity: HIGH — kernel oops on corrupted/flakey devices.
+     Status: FIXED (commit "apfs: fix null pointer dereference in
+             apfs_read_spaceman error path")
+
+  4. ENOSPC cascading errors (non-fatal)
+     Triggered during generic/750 when the 512M image fills up.
+     The truncation path fails to free extents when ENOSPC is hit
+     during the free operation itself (needs space to modify the
+     extent reference tree).  Error cascade in the log but no oops.
+     Severity: LOW — expected behavior on very small images.
+
+
+Summary:
+  The run reached generic/753 before a kernel oops stopped it.
+  Most of the ~600 skipped tests were due to missing features
+  (fallocate, ACLs, reflink, dm-flakey, etc.).  Of the ~133 tests
+  that actually attempted to run, 71 passed and 62 failed.  About
+  20 of those failures are from the known read-only remount issue
+  where TEST_DIR loses the "readwrite" option, not real data bugs.
+
+  One kernel oops was found and fixed (spaceman null deref on
+  I/O error in generic/753).  One lockdep circular dependency
+  warning was observed (mmap_lock vs nx_big_sem, open issue).
+  Two "busy inodes after unmount" warnings were seen.
+  No deadlock hangs were observed before the oops, but tests
+  after generic/753 never ran so we cannot draw conclusions
+  about the full suite.

@@ -341,3 +341,89 @@ Summary:
   No deadlock hangs were observed before the oops, but tests
   after generic/753 never ran so we cannot draw conclusions
   about the full suite.
+
+
+Run 5: Full -g auto with deadlock trylock fix (2026-03-30)
+===========================================================
+
+Environment:
+  Kernel:   7.0.0-rc5-00413-g1483401b5e11 #4
+  Platform: x86_64 QEMU (i440FX + PIIX), KASAN enabled
+  Module:   apfs.ko with deadlock trylock fix and spaceman null deref fix
+  Tools:    mkapfs/apfsck from apfsprogs
+  Devices:  512M sparse loop images
+  Config:   MOUNT_OPTIONS="-o readwrite", MKFS_OPTIONS="-L xfstest"
+  SELinux:  permissive
+  Excluded: generic/346, generic/753
+
+Results (partial — run hung at generic/089):
+  Tests reached: generic/001 through generic/089
+  The run did NOT complete.  generic/089 hung the system in the same
+  manner as the generic/346 hang from earlier runs.  The trylock fix
+  for the deferred commit worker did not prevent this — the hang is
+  in the main write path itself, not just the worker.
+
+Kernel issues observed:
+
+  1. Lockdep circular dependency WARNING (same as Run 4):
+     Chain: nx_big_sem -> ... -> mmap_lock
+     Path: apfs_file_mmap -> touch_atime -> apfs_update_time ->
+           apfs_transaction_start -> down_write(nx_big_sem)
+     Still present — the trylock fix only addressed the worker,
+     not this lock ordering problem.
+
+  2. Orphan inode handling broken under stress:
+     4,164 "orphan not found" messages during mount after stress tests.
+     44 "failed to clean orphan (err:-30)" messages (err:-30 = EROFS,
+     meaning the driver fell back to read-only and then couldn't clean
+     up orphans because the filesystem was now read-only).
+     This suggests that under heavy create/delete workloads, unlinked-
+     but-open files are not being tracked correctly.  On remount, the
+     orphan cleanup finds stale references it cannot resolve.
+
+  3. Link preparation failure:
+     "lookup failed in dir 0x2 (apfs_prepare_dentry_for_link:711)"
+     followed by transaction abort.  This happened during orphan
+     cleanup on a SCRATCH remount.
+
+  4. SCRATCH_DEV also loses readwrite state:
+     generic/084 shows "Read-only file system" on SCRATCH_MNT, not
+     just TEST_DIR.  The driver appears to silently fall back to
+     read-only when it encounters internal errors, rather than
+     returning proper error codes to userspace.
+
+  5. generic/089 hung:
+     Started at kernel timestamp 512s, kernel log continued producing
+     orphan messages until 1090s with no further test progress.
+     The system required a hard reboot.  Same root cause as
+     generic/346: nx_big_sem contention under concurrent writes.
+
+
+Overall stability assessment (as of 2026-03-30)
+=================================================
+
+Read path: SOLID
+  Mounting, reading files, directory listing, symlink resolution,
+  stat, xattr reads all work correctly.  No data corruption observed.
+  71 xfstests generic tests pass consistently.
+
+Write path: FRAGILE
+  Basic writes work (file creation, mkdir, link, unlink, rename).
+  But concurrent writes or stress workloads trigger hangs due to the
+  single global nx_big_sem rw_semaphore.  The original out-of-tree
+  author acknowledged this limitation with a TODO comment.
+
+  The trylock fix for the deferred commit worker helped that specific
+  code path but did not address the fundamental problem: nx_big_sem
+  is acquired as a write lock for every transaction (every write
+  operation), creating a serialization bottleneck that deadlocks
+  under concurrent workloads, especially when combined with mmap
+  (lockdep circular dependency with mmap_lock).
+
+Key issues blocking upstream:
+  1. nx_big_sem locking redesign (HIGH — causes hangs)
+  2. Lockdep circular dependency mmap_lock vs nx_big_sem (HIGH)
+  3. Orphan inode handling under stress (MEDIUM)
+  4. Silent read-only fallback instead of proper errors (MEDIUM)
+  5. Missing features: fallocate, ACLs, reflink, freeze (LOW —
+     these can be added incrementally)

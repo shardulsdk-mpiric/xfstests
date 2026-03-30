@@ -427,3 +427,49 @@ Key issues blocking upstream:
   4. Silent read-only fallback instead of proper errors (MEDIUM)
   5. Missing features: fallocate, ACLs, reflink, freeze (LOW —
      these can be added incrementally)
+
+
+Run 6: Targeted tests with s_tree_sem split (2026-03-31)
+=========================================================
+
+Environment:
+  Kernel:   7.0.0-rc5-00416-gc92ba79d64ae-dirty #5
+  Module:   apfs.ko with s_tree_sem read-side lock split,
+            deadlock trylock fix, mmap_lock circular dep fix,
+            and spaceman null deref fix
+  Excluded: generic/346, generic/753
+
+Tests run:
+  generic/001 generic/013 generic/014 generic/023 generic/069
+  generic/072 generic/089
+
+Results:
+  Passed: 6 (generic/001, generic/014, generic/023, generic/069,
+              generic/072, generic/089)
+  Failed: 1 (generic/013 — lockdep warning in dmesg)
+
+Key result: generic/089 PASSED in 99 seconds.
+  This test previously hung indefinitely (Run 5) because readers
+  holding down_read(nx_big_sem) contended with writers holding
+  down_write(nx_big_sem).  With the s_tree_sem split, readers use
+  a separate per-volume lock and no longer block writers.
+
+generic/013 failure analysis:
+  Lockdep reports a new circular dependency chain:
+    nx_big_sem -> vm_lock -> sb_pagefaults
+
+  Path: apfs_page_mkwrite() calls apfs_transaction_start() which
+  acquires nx_big_sem.  But page_mkwrite is called from the page
+  fault handler which holds sb_pagefaults and vm_lock.  The mount
+  path acquires nx_big_sem before bdev_open which eventually takes
+  mmap_lock -> vm_lock.
+
+  This is a DIFFERENT chain from the mmap_lock -> nx_big_sem issue
+  fixed in Module 2 (which was via touch_atime).  The page_mkwrite
+  path legitimately needs a transaction, so this requires a deeper
+  fix — possibly deferring the transaction start or restructuring
+  the page fault write path.
+
+  Also observed: "bad key" and "bad node key" errors in the kernel
+  log during generic/013's fsstress run, suggesting possible B-tree
+  corruption under stress.  Needs separate investigation.
